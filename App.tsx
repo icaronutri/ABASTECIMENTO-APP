@@ -1,15 +1,14 @@
+
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  Plus, Trash2, Printer, FileText, Fuel, PenTool, RotateCcw, 
-  LayoutDashboard, History, AlertTriangle, FileUp, Bell, Search, Archive,
-  Save, Share2, LogOut, Building2, Plane, Tractor, Settings, Cloud, CloudOff, Wifi, WifiOff,
-  HelpCircle
+  Plus, Trash2, Printer, FileText, Fuel, PenTool, 
+  LayoutDashboard, History, AlertTriangle, FileUp, Bell, Search,
+  LogOut, Plane, Tractor, Download, Settings
 } from 'lucide-react';
-import { FuelType, FuelEntry, SheetMetadata, AppData, Authorization, Organization, OrgData, FirebaseConfig } from './types';
-import { getFuelSheetDoc } from './services/pdfService';
+import { FuelType, FuelEntry, SheetMetadata, AppData, Authorization, Organization, OrgData } from './types';
+import { generateFuelSheetPDF, getFuelSheetDoc } from './services/pdfService';
 import SignatureModal from './components/SignatureModal';
 import { Input } from './components/Input';
-import { initFirebase, subscribeToData, saveDataToCloud } from './services/firebase';
 
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
@@ -47,8 +46,7 @@ const initialAppState: AppData = {
   history: []
 };
 
-type ViewMode = 'FUELING' | 'DASHBOARD' | 'HISTORY' | 'SETTINGS';
-type SyncStatus = 'offline' | 'connected' | 'error';
+type ViewMode = 'FUELING' | 'DASHBOARD' | 'HISTORY';
 
 const App: React.FC = () => {
   // --- State ---
@@ -56,17 +54,12 @@ const App: React.FC = () => {
   const [view, setView] = useState<ViewMode>('FUELING');
   const [activeTab, setActiveTab] = useState<FuelType>('GASOLINA');
   const [appData, setAppData] = useState<AppData>(initialAppState);
-  
-  // Sync State
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>('offline');
-  const isRemoteUpdate = useRef(false);
-  const [configInput, setConfigInput] = useState('');
 
   // Modal States
   const [isDriverSigModalOpen, setIsDriverSigModalOpen] = useState(false);
   const [isResponsibleSigModalOpen, setIsResponsibleSigModalOpen] = useState(false);
 
-  // Auth Form State (Local is fine for this as it's quick entry)
+  // Auth Form State
   const [newAuth, setNewAuth] = useState<Partial<Authorization>>({
     militarNome: '',
     numeroDoc: '',
@@ -76,24 +69,32 @@ const App: React.FC = () => {
     pdfName: ''
   });
 
-  // --- Persistence & Sync Logic ---
+  // --- Persistence Logic ---
 
-  // 1. Load from LocalStorage on mount
   useEffect(() => {
-    const savedData = localStorage.getItem('fuelApp_v5');
+    const savedData = localStorage.getItem('fuelApp_v5_offline_clean');
     if (savedData) {
       try {
         const parsed = JSON.parse(savedData);
         if (parsed.AFA && parsed.FAYS) {
-            const mergedAFA = { ...initialOrgData, ...parsed.AFA, draftEntry: parsed.AFA.draftEntry || initialOrgData.draftEntry };
-            const mergedFAYS = { ...initialOrgData, ...parsed.FAYS, draftEntry: parsed.FAYS.draftEntry || initialOrgData.draftEntry };
-            const loadedData = { ...parsed, AFA: mergedAFA, FAYS: mergedFAYS };
+             // Data Sanitization to ensure structure is valid
+            const sanitizeOrg = (org: OrgData) => ({
+                ...initialOrgData,
+                ...org,
+                draftEntry: {
+                    ...defaultDraftEntry,
+                    ...(org.draftEntry || {}),
+                    viatura: { ...defaultDraftEntry.viatura, ...(org.draftEntry?.viatura || {}) },
+                    motorista: { ...defaultDraftEntry.motorista, ...(org.draftEntry?.motorista || {}) }
+                }
+            });
+
+            const loadedData = { 
+                ...parsed, 
+                AFA: sanitizeOrg(parsed.AFA), 
+                FAYS: sanitizeOrg(parsed.FAYS) 
+            };
             setAppData(loadedData);
-            
-            // Auto-connect if config exists
-            if (loadedData.firebaseConfig) {
-                connectToCloud(loadedData.firebaseConfig);
-            }
         }
       } catch (e) {
         console.error("Failed to load state", e);
@@ -101,74 +102,9 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // 2. Save to LocalStorage on change
   useEffect(() => {
-    localStorage.setItem('fuelApp_v5', JSON.stringify(appData));
-    
-    // 3. Save to Cloud if connected (and not a remote update)
-    if (syncStatus === 'connected' && !isRemoteUpdate.current) {
-         const { firebaseConfig, ...dataToSave } = appData;
-         saveDataToCloud(appData);
-    }
-    // Reset flag
-    if (isRemoteUpdate.current) {
-        isRemoteUpdate.current = false;
-    }
-  }, [appData, syncStatus]);
-
-  const connectToCloud = (config: FirebaseConfig) => {
-      const success = initFirebase(config);
-      if (success) {
-          setSyncStatus('connected');
-          subscribeToData((newData) => {
-              isRemoteUpdate.current = true;
-              setAppData(prev => ({
-                  ...newData,
-                  firebaseConfig: prev.firebaseConfig 
-              }));
-          });
-      } else {
-          setSyncStatus('error');
-      }
-  };
-
-  const handleSaveConfig = () => {
-      const input = configInput.trim();
-      
-      if (input.startsWith('BP') && !input.includes('{')) {
-        alert("Ops! Parece que você copiou a chave 'Web Push Certificates'. Precisamos do OBJETO DE CONFIGURAÇÃO (json) da aba Geral.");
-        return;
-      }
-
-      try {
-          let jsonStr = input;
-          if (input.includes('=')) {
-             jsonStr = input.substring(input.indexOf('=') + 1).trim();
-             if (jsonStr.endsWith(';')) jsonStr = jsonStr.slice(0, -1);
-          }
-
-          const config = JSON.parse(jsonStr);
-          
-          if (!config.databaseURL && !config.projectId) {
-             throw new Error("Configuração incompleta");
-          }
-
-          setAppData(prev => ({ ...prev, firebaseConfig: config }));
-          connectToCloud(config);
-          alert("Configuração salva! Tentando conectar...");
-      } catch (e) {
-          alert("Formato inválido. Copie o objeto JSON completo do Firebase.");
-      }
-  };
-
-  const disconnectCloud = () => {
-      setAppData(prev => {
-          const { firebaseConfig, ...rest } = prev;
-          return rest as AppData;
-      });
-      setSyncStatus('offline');
-      window.location.reload();
-  };
+    localStorage.setItem('fuelApp_v5_offline_clean', JSON.stringify(appData));
+  }, [appData]);
 
   // --- Helpers to access current context ---
   const currentOrgData = selectedOrg ? appData[selectedOrg] : null;
@@ -212,15 +148,20 @@ const App: React.FC = () => {
   const addEntry = () => {
     if (!selectedOrg) return;
     
-    if (!currentDraft.viatura?.descricao || !currentDraft.qtdLitros || !currentDraft.motorista?.postoNome) {
+    // Robust validation
+    const description = currentDraft.viatura?.descricao;
+    const liters = currentDraft.qtdLitros;
+    const driverName = currentDraft.motorista?.postoNome;
+
+    if (!description || !liters || !driverName) {
       alert('Por favor, preencha pelo menos a Viatura, Qtd Litros e Motorista.');
       return;
     }
 
     const entry: FuelEntry = {
       id: generateId(),
-      data: currentDraft.data!,
-      hora: currentDraft.hora!,
+      data: currentDraft.data || new Date().toISOString().split('T')[0],
+      hora: currentDraft.hora || '00:00',
       viatura: currentDraft.viatura as any,
       motorista: currentDraft.motorista as any,
       qtdLitros: Number(currentDraft.qtdLitros),
@@ -241,7 +182,7 @@ const App: React.FC = () => {
             ...defaultDraftEntry,
             data: currentDraft.data,
             hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-            abastecedor: currentDraft.abastecedor 
+            abastecedor: currentDraft.abastecedor // Keep attendant name
         }
       }
     }));
@@ -261,78 +202,43 @@ const App: React.FC = () => {
     }));
   };
 
-  // --- Helper for PDF generation on mobile ---
-  const processAndSharePDF = async (entries: FuelEntry[], metadata: SheetMetadata, type: FuelType, org: Organization, shouldArchive: boolean) => {
-      try {
-        alert("Gerando PDF... Aguarde.");
-        const doc = getFuelSheetDoc(entries, type, metadata, org, undefined);
-        const dateStr = new Date().toISOString().split('T')[0];
-        const fileName = `GestorAbast_${org}_${dateStr}_${type}.pdf`;
-
-        const pdfBlob = doc.output('blob');
-        const file = new File([pdfBlob], fileName, { type: 'application/pdf' });
-
-        // Try native sharing (Works best on Mobile)
-        if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-            await navigator.share({
-                files: [file],
-                title: `Folha ${org} ${type}`,
-                text: `Segue folha de ${org} - ${type} do dia ${dateStr}.`
-            });
-        } else {
-            // Fallback for Desktop or incompatible mobile browsers
-            doc.save(fileName);
-            alert("Download iniciado (caso não tenha aberto o compartilhamento).");
-        }
-
-        // Only archive/clear if explicit requested and generation didn't crash
-        if (shouldArchive) {
-            setAppData(prev => {
-                const historyItem = {
-                    id: generateId(),
-                    dateClosed: new Date().toISOString(),
-                    organization: org,
-                    sheetType: type,
-                    totalLiters: entries.reduce((acc, e) => acc + (Number(e.qtdLitros)||0), 0),
-                    entryCount: entries.length,
-                    data: { entries, metadata }
-                };
-
-                return {
-                    ...prev,
-                    history: [historyItem, ...prev.history],
-                    [org]: {
-                        ...prev[org],
-                        [type]: {
-                            entries: [],
-                            metadata: { ...emptyMetadata }
-                        }
-                    }
-                };
-            });
-        }
-
-      } catch (e) {
-          console.error(e);
-          alert("Erro ao processar PDF: " + (e as Error).message);
-      }
-  };
-
-  const archiveAndClearSheet = () => {
-    if (!selectedOrg || !currentSheet || currentSheet.entries.length === 0) return;
-    if (confirm(`Deseja finalizar a folha de ${activeTab}, salvar no histórico e exportar o PDF?`)) {
-        processAndSharePDF(currentSheet.entries, currentSheet.metadata, activeTab, selectedOrg, true);
-    }
-  };
-
-  const handleJustPDF = (sheetData?: any, type?: FuelType, org?: Organization) => {
-    const dataToUse = sheetData || currentSheet;
-    const typeToUse = type || activeTab;
-    const orgToUse = org || selectedOrg;
+  const finalizeAndDownload = async () => {
+    if (!selectedOrg || !currentSheet) return;
     
-    if(!dataToUse || !orgToUse) return;
+    // Generate PDF immediately (Direct Download)
+    try {
+        alert("Gerando PDF... Verifique seus downloads.");
+        
+        generateFuelSheetPDF(currentSheet.entries, activeTab, currentSheet.metadata, selectedOrg, undefined);
 
-    processAndSharePDF(dataToUse.entries, dataToUse.metadata, typeToUse, orgToUse, false);
+        // Save History
+        const historyItem = {
+            id: generateId(),
+            dateClosed: new Date().toISOString(),
+            organization: selectedOrg,
+            sheetType: activeTab,
+            totalLiters: currentSheet.entries.reduce((acc, e) => acc + (Number(e.qtdLitros)||0), 0),
+            entryCount: currentSheet.entries.length,
+            data: JSON.parse(JSON.stringify(currentSheet))
+        };
+
+        // Clear Sheet
+        setAppData(prev => ({
+            ...prev,
+            history: [historyItem, ...prev.history],
+            [selectedOrg]: {
+            ...prev[selectedOrg],
+            [activeTab]: {
+                entries: [],
+                metadata: { ...emptyMetadata }
+            }
+            }
+        }));
+
+    } catch (e) {
+        alert("Erro ao gerar PDF.");
+        console.error(e);
+    }
   };
 
   const updateMetadata = (field: keyof SheetMetadata, value: string | null) => {
@@ -391,7 +297,6 @@ const App: React.FC = () => {
         }
       }
     }));
-
     setNewAuth({ militarNome: '', numeroDoc: '', unidade: '', dataAutorizacao: new Date().toISOString().split('T')[0], observacao: '', pdfName: '' });
   };
 
@@ -422,19 +327,10 @@ const App: React.FC = () => {
   const openResponsibleSignature = () => setIsResponsibleSigModalOpen(true);
   const saveResponsibleSignature = (sig: string) => updateMetadata('responsibleSignature', sig);
 
-
-  // --- View Renderers ---
+  // --- Renderers ---
 
   const renderLandingPage = () => (
     <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-6 relative">
-       {/* Settings Button on Landing */}
-       <button 
-         onClick={() => { setSelectedOrg('AFA'); setView('SETTINGS'); }} 
-         className="absolute top-6 right-6 p-2 text-gray-400 hover:text-gray-600"
-       >
-         <Settings size={24} />
-       </button>
-
        <div className="max-w-md w-full space-y-8">
           <div className="text-center">
              <div className="mx-auto h-16 w-16 bg-blue-600 rounded-full flex items-center justify-center text-white mb-4 shadow-lg">
@@ -442,13 +338,7 @@ const App: React.FC = () => {
              </div>
              <h1 className="text-3xl font-extrabold text-gray-900">Gestor de Abastecimento</h1>
              <p className="mt-2 text-gray-600">Selecione a unidade para continuar</p>
-             {syncStatus === 'connected' && (
-                 <span className="inline-flex items-center gap-1 mt-2 px-2 py-1 rounded-full bg-green-100 text-green-700 text-xs font-bold">
-                     <Wifi size={12} /> Online (Sincronizado)
-                 </span>
-             )}
           </div>
-
           <div className="grid grid-cols-1 gap-4 mt-8">
              <button 
                onClick={() => setSelectedOrg('AFA')}
@@ -459,7 +349,6 @@ const App: React.FC = () => {
                 </div>
                 <span className="text-xl font-bold text-gray-800 group-hover:text-blue-600">ACADEMIA DA FORÇA AÉREA</span>
              </button>
-
              <button 
                onClick={() => setSelectedOrg('FAYS')}
                className="group relative bg-white p-6 rounded-2xl shadow-md border-2 border-transparent hover:border-orange-500 transition-all flex flex-col items-center gap-4"
@@ -470,7 +359,6 @@ const App: React.FC = () => {
                 <span className="text-xl font-bold text-gray-800 group-hover:text-orange-600">FAZENDA DA AERONÁUTICA</span>
              </button>
           </div>
-          
           <div className="mt-12 text-center">
              <p className="text-xs font-semibold text-gray-500 uppercase tracking-widest">
                DESENVOLVIDO POR 2º SGT SEM ÍCARO GARCIA
@@ -478,77 +366,6 @@ const App: React.FC = () => {
           </div>
        </div>
     </div>
-  );
-
-  const renderSettingsView = () => (
-      <div className="pb-32 space-y-6">
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-              <div className="flex items-center gap-3 mb-4">
-                  <div className="p-3 bg-blue-50 text-blue-600 rounded-full">
-                    {syncStatus === 'connected' ? <Cloud size={24} /> : <CloudOff size={24} />}
-                  </div>
-                  <div>
-                      <h2 className="text-lg font-bold text-gray-900">Sincronização em Nuvem</h2>
-                      <p className="text-sm text-gray-500">
-                          {syncStatus === 'connected' 
-                           ? 'Conectado ao Firebase. As atualizações são em tempo real.' 
-                           : 'Modo Offline. Os dados estão salvos apenas neste dispositivo.'}
-                      </p>
-                  </div>
-              </div>
-
-              {syncStatus !== 'connected' ? (
-                  <div className="space-y-4">
-                      <div className="bg-yellow-50 p-4 rounded-lg text-sm text-yellow-800 border border-yellow-100">
-                          <h4 className="font-bold flex items-center gap-2 mb-2"><HelpCircle size={16}/> Como Conectar:</h4>
-                          <ol className="list-decimal list-inside space-y-2 text-xs md:text-sm">
-                              <li>Acesse o <strong>Firebase Console</strong> do seu projeto.</li>
-                              <li>Clique na engrenagem <Settings size={12} className="inline"/> e vá em <strong>Configurações do projeto</strong>.</li>
-                              <li>Certifique-se de estar na aba <strong>Geral</strong>.</li>
-                              <li>Role até o final, selecione <strong>Web (&lt;/&gt;)</strong>.</li>
-                              <li>Copie o código dentro de <code>const firebaseConfig = ...</code></li>
-                          </ol>
-                      </div>
-                      
-                      <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">Cole a Configuração aqui:</label>
-                          <textarea 
-                              className="w-full h-40 p-3 border rounded-lg font-mono text-xs focus:ring-2 focus:ring-blue-500 bg-gray-50 text-gray-600"
-                              placeholder={`{\n  "apiKey": "AIzaSy...",\n  "authDomain": "...",\n  "databaseURL": "...",\n  "projectId": "...",\n  ...\n}`}
-                              value={configInput}
-                              onChange={(e) => setConfigInput(e.target.value)}
-                          />
-                      </div>
-                      <button 
-                          onClick={handleSaveConfig}
-                          className="w-full bg-blue-600 text-white py-2 rounded-lg font-bold hover:bg-blue-700 transition-colors"
-                      >
-                          Salvar e Conectar
-                      </button>
-                  </div>
-              ) : (
-                  <div className="space-y-4">
-                      <div className="bg-green-50 p-4 rounded-lg text-sm text-green-800 flex items-center gap-2 border border-green-100">
-                          <Wifi size={16} /> 
-                          <div>
-                            <strong>Conexão ativa!</strong>
-                            <p className="text-xs">As alterações aparecem instantaneamente nos outros dispositivos.</p>
-                          </div>
-                      </div>
-                      <button 
-                          onClick={disconnectCloud}
-                          className="w-full border border-red-200 text-red-600 py-2 rounded-lg font-bold hover:bg-red-50 transition-colors"
-                      >
-                          Desconectar e Usar Offline
-                      </button>
-                  </div>
-              )}
-          </div>
-          
-          <div className="text-center text-xs text-gray-400">
-              Versão do App: 5.3.0 (PDF Mobile Fix)
-          </div>
-      </div>
   );
 
   const renderFuelingView = () => {
@@ -589,16 +406,14 @@ const App: React.FC = () => {
           </div>
           
           <div className="p-5 grid grid-cols-1 md:grid-cols-12 gap-4">
-             {/* Date/Time */}
+             {/* Form Inputs */}
              <div className="md:col-span-2">
               <Input label="Data" type="date" value={currentDraft.data} onChange={(e) => handleEntryChange('data', e.target.value)} />
             </div>
             <div className="md:col-span-2">
               <Input label="Hora" type="time" value={currentDraft.hora} onChange={(e) => handleEntryChange('hora', e.target.value)} />
             </div>
-
             <div className="col-span-full border-t border-gray-100 my-1"></div>
-
             <div className="md:col-span-5">
               <Input label="Viatura / Descrição" placeholder="Ex: Ranger 001" value={currentDraft.viatura?.descricao} onChange={(e) => handleEntryChange('viatura', e.target.value, 'descricao')} />
             </div>
@@ -613,9 +428,7 @@ const App: React.FC = () => {
                 className={`font-bold text-lg text-${activeTab==='GASOLINA'?'blue':'red'}-600`}
                 value={currentDraft.qtdLitros} onChange={(e) => handleEntryChange('qtdLitros', e.target.value)} />
             </div>
-
             <div className="col-span-full border-t border-gray-100 my-1"></div>
-
             <div className="md:col-span-5">
               <Input label="Motorista (Posto/Nome)" value={currentDraft.motorista?.postoNome} onChange={(e) => handleEntryChange('motorista', e.target.value, 'postoNome')} />
             </div>
@@ -634,8 +447,7 @@ const App: React.FC = () => {
                 {currentDraft.motorista?.signature ? <span className="font-medium flex items-center gap-1"><PenTool size={16}/> Assinado</span> : <span className="flex items-center gap-1"><PenTool size={16}/> Assinar</span>}
               </button>
             </div>
-
-             <div className="md:col-span-3">
+            <div className="md:col-span-3">
                <Input label="OS" value={currentDraft.ordemServico} onChange={(e) => handleEntryChange('ordemServico', e.target.value)} />
             </div>
             <div className="md:col-span-2">
@@ -674,10 +486,6 @@ const App: React.FC = () => {
                     <span className="text-xs text-gray-400 block">Motorista</span>
                     <span>{entry.motorista.postoNome}</span>
                   </div>
-                  <div className="hidden md:block">
-                    <span className="text-xs text-gray-400 block">Data/Hora</span>
-                    <span>{entry.data.split('-').reverse().slice(0,2).join('/')} - {entry.hora}</span>
-                  </div>
                   <div>
                      <span className="text-xs text-gray-400 block">Assinatura</span>
                      {entry.motorista.signature ? <span className="text-green-600 text-xs">OK</span> : <span className="text-red-400 text-xs">Pendente</span>}
@@ -710,23 +518,17 @@ const App: React.FC = () => {
         </div>
 
         {/* Action Bar */}
-        <div className="grid grid-cols-2 gap-4">
+        <div className="mt-4">
              <button
                type="button"
-               onClick={archiveAndClearSheet}
-               disabled={currentSheet.entries.length === 0}
-               className="bg-gray-800 text-white py-4 rounded-lg flex items-center justify-center gap-2 hover:bg-gray-900 disabled:opacity-50 text-sm md:text-base font-bold shadow-lg"
+               onClick={finalizeAndDownload}
+               className={`w-full text-white py-4 rounded-lg flex items-center justify-center gap-2 hover:opacity-90 shadow-lg text-sm md:text-base font-bold transition-all ${activeTab === 'GASOLINA' ? 'bg-blue-600' : 'bg-red-600'}`}
              >
-               <Share2 size={18} /> Arquivar e Enviar
+               <Download size={24} /> FINALIZAR DIA E BAIXAR PDF
              </button>
-             <button
-               type="button"
-               onClick={() => handleJustPDF()}
-               disabled={currentSheet.entries.length === 0}
-               className={`text-white py-4 rounded-lg flex items-center justify-center gap-2 shadow-lg disabled:opacity-50 text-sm md:text-base font-bold ${activeTab === 'GASOLINA' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-red-600 hover:bg-red-700'}`}
-             >
-               <Printer size={18} /> Apenas PDF
-             </button>
+             <p className="text-center text-xs text-gray-400 mt-2">
+                Ao clicar, o PDF será salvo no seu dispositivo e a lista será limpa.
+             </p>
         </div>
     </div>
   )};
@@ -837,13 +639,13 @@ const App: React.FC = () => {
                     <h4 className="font-bold text-gray-800 text-sm">Fechamento: {new Date(item.dateClosed).toLocaleDateString()}</h4>
                  </div>
                  <div className="text-right">
-                    <div className="text-lg font-black text-gray-900">{item.totalLiters} L</div>
+                    <div className="text-lg font-black text-gray-900">{item.totalLiters.toFixed(1)} L</div>
                     <div className="text-xs text-gray-500">{item.entryCount} abastecimentos</div>
                  </div>
               </div>
               <div className="flex gap-2 mt-4 pt-3 border-t border-gray-100">
                  <button 
-                  onClick={() => handleJustPDF(item.data, item.sheetType, item.organization)}
+                  onClick={() => generateFuelSheetPDF(item.data.entries, item.sheetType, item.data.metadata, item.organization, undefined)}
                   className="flex-1 flex items-center justify-center gap-2 py-2 text-xs font-bold text-blue-600 bg-blue-50 rounded hover:bg-blue-100"
                  >
                    <Printer size={14} /> Re-imprimir PDF
@@ -877,14 +679,6 @@ const App: React.FC = () => {
                 </div>
              </div>
              <div className="flex items-center gap-2">
-                 {/* Connection Status Indicator */}
-                 <button 
-                    onClick={() => setView('SETTINGS')}
-                    className={`p-2 rounded-full transition-colors ${syncStatus === 'connected' ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-400'}`}
-                 >
-                     {syncStatus === 'connected' ? <Wifi size={16} /> : <Settings size={16} />}
-                 </button>
-
                  <button 
                    onClick={() => setSelectedOrg(null)}
                    className="text-xs font-bold text-gray-500 hover:text-gray-800 flex items-center gap-1 bg-gray-100 px-3 py-1.5 rounded-full"
@@ -894,7 +688,7 @@ const App: React.FC = () => {
              </div>
         </div>
         {/* Daily Notice Ticker Mobile */}
-        {currentDashboard?.dailyMessage && view !== 'SETTINGS' && (
+        {currentDashboard?.dailyMessage && view !== 'DASHBOARD' && (
            <div className={`px-4 py-2 text-xs font-bold flex items-center justify-center text-center ${currentDashboard.isUrgent ? 'bg-red-50 text-red-700' : 'bg-orange-50 text-orange-700'}`}>
               <span className="mr-2"><AlertTriangle size={12} /></span>
               {currentDashboard.dailyMessage}
@@ -906,7 +700,6 @@ const App: React.FC = () => {
          {view === 'FUELING' && renderFuelingView()}
          {view === 'DASHBOARD' && renderDashboardView()}
          {view === 'HISTORY' && renderHistoryView()}
-         {view === 'SETTINGS' && renderSettingsView()}
       </main>
 
       {/* Bottom Nav */}

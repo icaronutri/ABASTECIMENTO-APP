@@ -71,19 +71,8 @@ export interface HistoryItem {
   data: SheetData;
 }
 
-export interface FirebaseConfig {
-  apiKey: string;
-  authDomain: string;
-  databaseURL: string;
-  projectId: string;
-  storageBucket: string;
-  messagingSenderId: string;
-  appId: string;
-}
-
 export interface AppData {
     AFA: OrgData;
     FAYS: OrgData;
     history: HistoryItem[];
-    firebaseConfig?: FirebaseConfig; // Config saved in local storage
 }
