@@ -1,0 +1,5 @@
+{
+  "name": "Gestor de Abastecimento",
+  "description": "Aplicativo responsivo para gestão de folhas de abastecimento de viaturas com assinatura digital e exportação precisa em PDF.",
+  "requestFramePermissions": []
+}
